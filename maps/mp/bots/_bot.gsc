@@ -60,74 +60,28 @@ init_zombie_fx()
     level._effect[ "character_fire_flame_smal" ] = loadfx( "env/fire/fx_fire_player_sm" );
 	level._effect[ "character_fire_death_torso"] = loadfx( "env/fire/fx_fire_player_torso" );
 }
+
 init_zombie_health_scaling()
 {
-    level.zombie_level       = 1;   // Starting level
-    level.zombie_base_health = 75;  // Starting health on match start
-    level.zombie_max_health  = 250; // Hard cap so they don't become unkillable
-    level.zombie_health_inc  = 18;  // Health added per interval (+18 per level)
-    level.zombie_scale_time  = 90;  // Increase health every 90 seconds
+level.zombie_level       = 1;   // Starting level
+    level.max_zombie_level   = 15;  // Max level cap
+    
+    level.zombie_base_health = 50;  // Starting health on match start
+    level.zombie_max_health  = 150; // Hard cap on Level 15
+    level.zombie_health_inc  = 7.143; // Health added per level (+7.143 x 14 levels = +100 health)
+    
+    // Global kill tracking for level progression
+    level.total_zombie_kills = 0;
+    level.kills_per_level    = 30;  // Level increases every 30 kills
 
-    // Speed Scaling Setup (1.0 = Default MP player walk/jog speed)
-    level.zombie_base_speed  = 0.60; // Slow shuffle on Level 1 (60% speed)
-    level.zombie_speed_inc   = 0.08; // +8% movement speed per level
-    level.zombie_max_speed   = 1.40; // Max sprint speed (140% speed)
+    // Speed Scaling Setup
+    level.zombie_base_speed  = 0.50;   // Starting movement speed
+    level.zombie_speed_inc   = 0.0357; // Speed added per level (+0.0357 x 14 levels = +0.50 speed)
+    level.zombie_max_speed   = 1.0;    // Max movement speed on Level 15
     level.zombie_move_speed  = level.zombie_base_speed;
 
-    level thread monitor_zombie_health_scaling();
-}
-
-monitor_zombie_health_scaling()
-{
-    level endon( "game_ended" );
-
-    for ( ;; )
-    {
-        wait level.zombie_scale_time;
-
-        level.zombie_level++;
-
-        // 1. Scale Movement Speed
-        if ( level.zombie_move_speed < level.zombie_max_speed )
-        {
-            level.zombie_move_speed += level.zombie_speed_inc;
-            if ( level.zombie_move_speed > level.zombie_max_speed )
-            {
-                level.zombie_move_speed = level.zombie_max_speed;
-            }
-        }
-
-        // Apply updated speed to bots currently alive
-        level thread update_active_zombie_speeds();
-
-        // 2. Scale Health
-        if ( level.zombie_base_health < level.zombie_max_health )
-        {
-            level.zombie_base_health += level.zombie_health_inc;
-
-            if ( level.zombie_base_health >= level.zombie_max_health )
-            {
-                level.zombie_base_health = level.zombie_max_health;
-                level.zombies_on_fire = true; // Enable fire flag globally
-
-                iPrintLn( "^1SURVIVAL MODE - Level: " + level.zombie_level );
-                
-                // Ignites any zombies currently alive on the map
-                level thread ignite_all_active_zombies();
-            }
-            else
-            {
-                iPrintLn( "^7Level: " + level.zombie_level );
-            }
-        }
-        else
-        {
-            level.zombies_on_fire = true; // Keep flag active
-            iPrintLn( "^1SURVIVAL MODE - Level: " + level.zombie_level );
-        }
-
-        level playSoundOnPlayers( "round_over" );
-    }
+    // Initialize HUD Display
+    level thread init_zombie_round_hud();
 }
 
 init()
@@ -135,6 +89,9 @@ init()
 	level.bw_version = "2.3.0";
 	
 	precache_zombie_models();
+
+	setDvar( "cg_drawCrosshairNames", 0 );
+    setDvar( "cg_drawFriendlyNames", 0 );
 
 	if ( getdvar( "bots_main" ) == "" )
 	{
@@ -397,7 +354,8 @@ init()
 	level thread onPlayerConnect();
 	level thread handleBots();
 	level thread onPlayerChat();
-	
+	level thread watch_game_end_scores();
+
 	array_thread( getentarray( "misc_turret", "classname" ), ::turret_monitoruse_watcher );
 }
 
@@ -1200,6 +1158,7 @@ onPlayerSpawned()
             {
                 self.has_played_intro_sound = true;
                 self thread play_spawn_introSound();
+				self thread watch_live_score_rank();
             }
 
             // Start/restart killstreak tracker on EVERY spawn
@@ -1208,53 +1167,257 @@ onPlayerSpawned()
     }
 }
 
-monitor_zombie_kills()
+get_score_rank_info( score )
+{
+    info = spawnStruct();
+
+    if ( score > 3000 )
+    {
+        info.title = "SURVIVOR";
+    }
+    else if ( score > 2000 )
+    {
+        info.title = "WARRIOR";
+    }
+    else if ( score > 1000 )
+    {
+        info.title = "SOLDIER";
+    }
+    else
+    {
+        info.title = "MORTAL";
+    }
+
+    return info;
+}
+
+watch_live_score_rank()
 {
     self endon( "disconnect" );
-    self endon( "death" ); // Resets streak logic on player death
+    level endon( "game_ended" );
 
-    self.zombie_streak_kills = 0; // Resets kill counter on spawn
+    self.live_rank_hud = newClientHudElem( self );
+    self.live_rank_hud.x = -10;
+    self.live_rank_hud.y = 24;
+    self.live_rank_hud.alignX = "right";
+    self.live_rank_hud.alignY = "top";
+    self.live_rank_hud.horzAlign = "right";
+    self.live_rank_hud.vertAlign = "top";
+    self.live_rank_hud.font = "objective";
+    self.live_rank_hud.fontScale = 1.0;
+    self.live_rank_hud.color = ( 1, 1, 1 );
+    self.live_rank_hud.hideWhenInMenu = true;
+    self.live_rank_hud.archived = false;
+
+    last_rank = "";
 
     for ( ;; )
     {
-        // Wait for native player kill notify from _globallogic
+        info = get_score_rank_info( self.score );
+
+        if ( info.title != last_rank )
+        {
+            last_rank = info.title;
+            self.live_rank_hud setText( "RANK: " + info.title );
+        }
+
+        wait 0.25;
+    }
+}
+
+watch_game_end_scores()
+{
+    level waittill( "game_ended" );
+
+    for ( i = 0; i < level.players.size; i++ )
+    {
+        player = level.players[ i ];
+
+        if ( player is_bot() )
+        {
+            continue;
+        }
+
+        if ( isDefined( player.live_rank_hud ) )
+        {
+            player.live_rank_hud destroy();
+        }
+
+        info = get_score_rank_info( player.score );
+
+        if ( info.title != "MORTAL" )
+        {
+            iPrintLnBold( player.name + " achieved " + info.title + " with " + player.score + " points!" );
+            player thread show_endgame_score_hud( info.title + "!", player.score );
+        }
+    }
+}
+
+show_endgame_score_hud( title, score )
+{
+    self endon( "disconnect" );
+
+    hud_title = newClientHudElem( self );
+    hud_title.x = 0;
+    hud_title.y = -45;
+    hud_title.alignX = "center";
+    hud_title.alignY = "bottom";
+    hud_title.horzAlign = "center";
+    hud_title.vertAlign = "bottom";
+    hud_title.font = "objective";
+    hud_title.fontScale = 1.6;
+    hud_title.color = ( 1, 1, 1 );
+    hud_title.alpha = 1;
+    hud_title.sort = 100;
+    hud_title setText( title );
+
+    hud_sub = newClientHudElem( self );
+    hud_sub.x = 0;
+    hud_sub.y = -25;
+    hud_sub.alignX = "center";
+    hud_sub.alignY = "bottom";
+    hud_sub.horzAlign = "center";
+    hud_sub.vertAlign = "bottom";
+    hud_sub.font = "objective";
+    hud_sub.fontScale = 1.1;
+    hud_sub.color = ( 1, 1, 1 );
+    hud_sub.alpha = 1;
+    hud_sub.sort = 100;
+    hud_sub setText( "FINAL SCORE: " + score );
+}
+
+/*
+    Persistent On-Screen HUD Element
+*/
+init_zombie_round_hud()
+{
+    level endon( "game_ended" );
+
+    // Font size reduced from 1.4 to 1.0
+    level.zombie_hud = createServerFontString( "objective", 1.0 );
+    
+    // Positioned in top right corner (-10 offsets from the right edge)
+    level.zombie_hud setPoint( "TOP RIGHT", "TOP RIGHT", -10, 10 );
+    level.zombie_hud.hideWhenInMenu = true;
+    level.zombie_hud.archived = false;
+
+    update_zombie_round_hud();
+}
+
+update_zombie_round_hud()
+{
+    if ( !isDefined( level.zombie_hud ) )
+        return;
+
+    // Displays white "LEVEL:" and red level number
+    level.zombie_hud setText( "^7LEVEL: ^1" + level.zombie_level );
+}
+
+monitor_zombie_kills()
+{
+    self endon( "disconnect" );
+    self endon( "death" );
+
+    self.zombie_streak_kills = 0; // Local streak counter per life
+
+    for ( ;; )
+    {
         self waittill( "killed_enemy" );
 
-        // AWARD SCORE IF INSTA-KILL IS ACTIVE
+        // 1. GLOBAL LEVEL PROGRESSION (Every 30 Total Kills)
+        level.total_zombie_kills++;
+        
+        if ( level.total_zombie_kills % level.kills_per_level == 0 )
+        {
+            level thread advance_zombie_level();
+        }
+        else
+        {
+            // Refresh HUD count for non-leveling kills
+            level update_zombie_round_hud();
+        }
+
+        // 2. AWARD SCORE IF INSTA-KILL IS ACTIVE
         if ( isDefined( level.instakill_active ) && level.instakill_active )
         {
-            // 1. Direct persistent score increment
             self.score += 10;
             self.pers["score"] = self.score;
-
-            // 2. Direct score setter (native engine scoreboard refresh)
             maps\mp\gametypes\_globallogic::_setPlayerScore( self, self.score );
 
-            // 3. Optional on-screen XP popup feed (+10)
             if ( isDefined( level.onXPEvent ) )
             {
                 self thread [[level.onXPEvent]]( "kill" );
             }
         }
 
+        // 3. PERSONAL STREAK REWARDS
         self.zombie_streak_kills++;
 
-        // 5 Kill Reward - Max Ammo
-        if ( self.zombie_streak_kills == 5 )
+        // Max Ammo every 10 streak kills
+        if ( self.zombie_streak_kills % 10 == 0 )
         {
             self thread give_max_ammo_reward();
         }
-        // 10 Kill Reward - Insta-Kill (30 Seconds)
-        else if ( self.zombie_streak_kills == 20 )
+
+        // Insta-Kill at 30 streak kills
+        if ( self.zombie_streak_kills == 30 )
         {
             self thread activate_instakill_reward();
         }
-        // Reset streak counter after 10 kills
-        else if ( self.zombie_streak_kills > 20 )
+
+        // Reset local streak counter after 30 kills
+        if ( self.zombie_streak_kills >= 30 )
         {
             self.zombie_streak_kills = 0;
         }
     }
+}
+
+advance_zombie_level()
+{
+    level.zombie_level++;
+
+    // Refresh HUD immediately for the new round
+    level update_zombie_round_hud();
+
+    // 1. Scale Movement Speed
+    if ( level.zombie_move_speed < level.zombie_max_speed )
+    {
+        level.zombie_move_speed += level.zombie_speed_inc;
+        if ( level.zombie_move_speed > level.zombie_max_speed )
+        {
+            level.zombie_move_speed = level.zombie_max_speed;
+        }
+    }
+
+    // Apply updated speed to active zombies
+    level thread update_active_zombie_speeds();
+
+    // 2. Scale Health & Survival Mode
+    if ( level.zombie_base_health < level.zombie_max_health )
+    {
+        level.zombie_base_health += level.zombie_health_inc;
+
+        if ( level.zombie_base_health >= level.zombie_max_health )
+        {
+            level.zombie_base_health = level.zombie_max_health;
+            level.zombies_on_fire = true;
+
+            iPrintLn( "^1SURVIVAL MODE - Level: " + level.zombie_level );
+            level thread ignite_all_active_zombies();
+        }
+        else
+        {
+            iPrintLn( "^7Level: " + level.zombie_level );
+        }
+    }
+    else
+    {
+        level.zombies_on_fire = true;
+        iPrintLn( "^1SURVIVAL MODE - Level: " + level.zombie_level );
+    }
+
+    level playSoundOnPlayers( "round_over" );
 }
 
 // -------------------------------------------------------------------
@@ -1270,7 +1433,7 @@ activate_instakill_reward()
 
     // Audio & HUD Announcements
     self playLocalSound( "insta_vox" ); // Replace with your instakill sound alias
-    self thread show_streak_hud_text( "10 Kill Streak - INSTA-KILL!" );
+    self thread show_streak_hud_text( "30 Kill Streak - INSTA-KILL!" );
 
     // Start or restart HUD timer display
     self thread start_instakill_timer_hud( 30 );
@@ -1306,11 +1469,11 @@ monitor_zombie_damage()
                 // Apply immediate lethal script damage credited to the player
                 if ( isDefined( type ) && isDefined( weapon ) )
                 {
-                    self finishPlayerDamage( attacker, attacker, 100000, 0, type, weapon, point, direction_vec, "head", 0 );
+                    self finishPlayerDamage( attacker, attacker, 100000, 0, type, weapon, point, direction_vec, "torso_upper", 0 );
                 }
                 else
                 {
-                    self finishPlayerDamage( attacker, attacker, 100000, 0, "MOD_RIFLE_BULLET", "ak47_mp", point, direction_vec, "head", 0 );
+                    self finishPlayerDamage( attacker, attacker, 100000, 0, "MOD_RIFLE_BULLET", "ak47_mp", point, direction_vec, "torso_upper", 0 );
                 }
 
                 break;
@@ -1397,7 +1560,7 @@ give_max_ammo_reward()
     self playLocalSound( "ma_vox" );
 
     // 3. On-screen HUD notification
-    self thread show_streak_hud_text( "5 Kill Streak - MAX AMMO" );
+    self thread show_streak_hud_text( "10 Kill Streak - MAX AMMO" );
 }
 
 show_streak_hud_text( text )
@@ -1506,9 +1669,6 @@ apply_zombie_bot_setup()
     heads[21] = "char_ger_honorgd_zombiehead4_4";
     heads[22] = "char_ger_honorgd_zombiehead4_5";
     heads[23] = "char_ger_honorgd_zombiehead4_6";
-
-    // Select a random head from the updated array
-
 
     // Clear body and assign Ansel zombie torso
     self detachAll();

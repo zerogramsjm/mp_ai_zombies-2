@@ -19,8 +19,8 @@ added()
     self.pers[ "bots" ][ "skill" ][ "aim_time" ] = 0.01;
     self.pers[ "bots" ][ "skill" ][ "init_react_time" ] = 0;
     self.pers[ "bots" ][ "skill" ][ "reaction_time" ] = 0;
-    self.pers[ "bots" ][ "skill" ][ "no_trace_ads_time" ] = 99999;
-    self.pers[ "bots" ][ "skill" ][ "no_trace_look_time" ] = 99999;
+    self.pers[ "bots" ][ "skill" ][ "no_trace_ads_time" ] = 999999;
+    self.pers[ "bots" ][ "skill" ][ "no_trace_look_time" ] = 999999;
     self.pers[ "bots" ][ "skill" ][ "remember_time" ] = 999999; // Never forget target
     self.pers[ "bots" ][ "skill" ][ "fov" ] = -1; // 360-degree FOV (sees all directions)
     self.pers[ "bots" ][ "skill" ][ "dist_max" ] = 9999999; // Unlimited vision distance

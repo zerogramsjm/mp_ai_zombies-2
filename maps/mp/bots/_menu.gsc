@@ -53,12 +53,12 @@ init_zombie_mode()
     setdvar( "bots_team", "axis" );
     setdvar( "bots_team_force", 1 );
     setdvar( "bots_team_mode", "custom" ); // Ensures bot team assignment stays locked on Axis
-    setdvar( "bots_team_amount", 15 );
+    setdvar( "bots_team_amount", 21 );
     
     // Trigger Bot Warfare manager to spawn the 14 bots on Axis
-    setdvar( "bots_manage_add", 15 );
+    setdvar( "bots_manage_add", 21 );
 
-    printf( "Zombie mode initialised: 15 bots | team AXIS | move ON | knife ON | fire OFF | nade OFF | obj OFF | camp OFF | jump OFF | target OFF | killstreak OFF | ADS OFF" );
+    printf( "Zombie mode initialised: 21 bots | team AXIS | move ON | knife ON | fire OFF | nade OFF | obj OFF | camp OFF | jump OFF | target OFF | killstreak OFF | ADS OFF" );
 }
 
 watchPlayers()
